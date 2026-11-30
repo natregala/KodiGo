@@ -384,7 +384,7 @@ void main() {
     expect(find.text(sample.summaries.first.text['en']!), findsOneWidget);
     expect(find.text('Level 1 · Catch-up'), findsOneWidget);
     final saved =
-        jsonDecode((await storage.getString('kodigo-state-v1'))!) as Json;
+        jsonDecode((await storage.getString('kodigo-state-v2'))!) as Json;
     expect(saved['locale'], 'en');
   });
 
