@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'pdf_import.dart';
 import 'pdf_preview_sheet.dart';
+import 'storage.dart';
 import 'study.dart';
 
 const paper = Color(0xfff7f6f2);
@@ -43,10 +44,14 @@ class StudyHome extends StatefulWidget {
 }
 
 class _StudyHomeState extends State<StudyHome> {
-  static const storageKey = 'kodigo-state-v1';
   static const generator = String.fromEnvironment('KODIGO_GENERATOR_URL');
+  late final store = KodiGoStore(widget.storage);
   final packs = <String, StudyPack>{};
-  final mastery = <String, Map<String, List<int>>>{};
+  final Mastery mastery = {};
+  final history = <String, List<SessionRecord>>{};
+  // Pack files written or removed on the next save.
+  final unsavedPacks = <StudyPack>{};
+  final removedPacks = <String>{};
   final tts = FlutterTts();
   Future<void> writes = Future.value();
   final scroll = ScrollController();
@@ -68,7 +73,8 @@ class _StudyHomeState extends State<StudyHome> {
   PdfImportService get _pdfService =>
       widget.pdfService ?? const PdfImportService();
   String get _generatorUrl => widget.generatorUrl ?? generator;
-  http.Client _createClient() => widget.httpClientFactory?.call() ?? http.Client();
+  http.Client _createClient() =>
+      widget.httpClientFactory?.call() ?? http.Client();
 
   String tr(String en, String tl) => locale == 'en' ? en : tl;
   String copy(Copy text) => localized(text, locale);
@@ -89,26 +95,29 @@ class _StudyHomeState extends State<StudyHome> {
 
   Future<void> load() async {
     try {
-      final saved = await widget.storage.getString(storageKey);
+      final saved = await store.load();
       if (saved != null) {
-        final data = jsonDecode(saved) as Json;
-        for (final raw in data['packs'] as List) {
-          final value = StudyPack.fromJson(raw as Json);
+        for (final value in saved.packs) {
           if (!value.sample) packs[value.id] = value;
         }
-        locale = data['locale'] == 'tl' ? 'tl' : 'en';
-        pack = packs[data['pack']] ?? widget.sample;
-        tab = data['tab'] as int;
-        (data['mastery'] as Json).forEach((id, value) {
-          mastery[id] = (value as Json).map(
-            (skill, counts) => MapEntry(skill, (counts as List).cast<int>()),
-          );
-        });
-        if (data['run'] != null) {
-          run = StudyRun(
-            pack,
-            data['mode'] as int,
-            restored: data['run'] as Json,
+        locale = saved.locale;
+        final current = packs[saved.packId];
+        pack = current ?? widget.sample;
+        tab = saved.tab;
+        mastery.addAll(saved.mastery);
+        history.addAll(saved.history);
+        final restored = saved.run;
+        final mode = saved.mode;
+        // A session is only resumed for the pack it belongs to.
+        if (restored != null &&
+            mode != null &&
+            (current != null || saved.packId == widget.sample.id)) {
+          run = StudyRun(pack, mode, restored: restored);
+        }
+        if (saved.damagedPacks > 0) {
+          error = tr(
+            '${saved.damagedPacks} saved pack(s) could not be opened and were skipped.',
+            '${saved.damagedPacks} naka-save na pack ang hindi mabuksan at nilaktawan.',
           );
         }
       }
@@ -122,20 +131,36 @@ class _StudyHomeState extends State<StudyHome> {
   }
 
   Future<void> save() {
-    final snapshot = jsonEncode({
-      'packs': packs.values
-          .where((value) => !value.sample)
-          .map((value) => value.json)
-          .toList(),
-      'pack': pack.id,
-      'tab': tab,
-      'locale': locale,
-      'mastery': mastery,
-      'run': run?.data,
-      'mode': run?.mode,
-    });
+    final snapshot = KodiGoStore.encodeState(
+      packIds: [
+        for (final value in packs.values)
+          if (!value.sample) value.id,
+      ],
+      packId: pack.id,
+      tab: tab,
+      locale: locale,
+      mastery: mastery,
+      history: history,
+      run: run?.data,
+      mode: run?.mode,
+    );
+    final added = unsavedPacks.toList();
+    final removed = removedPacks.toList();
+    unsavedPacks.clear();
+    removedPacks.clear();
+    // New pack files are written before the state that lists them, and
+    // removed ones are deleted after it, so a crash never leaves the state
+    // pointing at a missing pack.
     writes = writes
-        .then((_) => widget.storage.setString(storageKey, snapshot))
+        .then((_) async {
+          for (final value in added) {
+            await store.savePack(value);
+          }
+          await store.writeState(snapshot);
+          for (final id in removed) {
+            await store.removePack(id);
+          }
+        })
         .catchError((Object _) {
           if (mounted) {
             setState(
@@ -268,9 +293,25 @@ class _StudyHomeState extends State<StudyHome> {
         );
         counts[0] += current.correct ? 1 : 0;
         counts[1]++;
+        current.record();
       }
       current.next();
-      if (current.stage == 'progress') tab = 2;
+      if (current.stage == 'progress') {
+        tab = 2;
+        if (current.answered > 0) {
+          addSession(
+            history,
+            pack.id,
+            SessionRecord(
+              date: DateTime.now(),
+              mode: current.mode,
+              answered: current.answered,
+              correct: current.score,
+              hints: current.hintsUsed,
+            ),
+          );
+        }
+      }
     }, top: true);
   }
 
@@ -309,7 +350,7 @@ class _StudyHomeState extends State<StudyHome> {
     return PickedPdf(name: file.name, bytes: bytes);
   }
 
-  void _storeAndOpenPack(StudyPack value, {required bool isPdf}) {
+  Future<void> _storeAndOpenPack(StudyPack value, {required bool isPdf}) async {
     if (value.sample && !isPdf) {
       openPack(widget.sample);
       return;
@@ -317,10 +358,108 @@ class _StudyHomeState extends State<StudyHome> {
     final existing = packs[value.id];
     if (existing != null &&
         jsonEncode(existing.json) != jsonEncode(value.json)) {
-      throw const FormatException('duplicate');
+      final choice = await _askConflict(existing);
+      if (!mounted || choice == null) return;
+      if (choice == 'both') value = copyWithFreeId(value, packs.keys.toSet());
     }
     packs[value.id] = value;
+    unsavedPacks.add(value);
     openPack(value);
+  }
+
+  /// Asks what to do when an imported pack shares its ID with a saved pack
+  /// that has different content. Returns 'replace', 'both' or null.
+  Future<String?> _askConflict(StudyPack existing) => showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(tr('Pack already saved', 'May naka-save nang pack')),
+      content: Text(
+        tr(
+          '"${existing.title}" is already on this phone with different content. '
+              'Replace it, or keep both? Progress for the saved pack stays.',
+          'Nasa phone na ang "${existing.title}" pero iba ang laman. '
+              'Palitan ito, o itago pareho? Mananatili ang progreso ng naka-save na pack.',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel', 'Kanselahin')),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, 'both'),
+          child: Text(tr('Keep both', 'Itago pareho')),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, 'replace'),
+          child: Text(tr('Replace', 'Palitan')),
+        ),
+      ],
+    ),
+  );
+
+  Future<bool> _confirm(String title, String body, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('Cancel', 'Kanselahin')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(action, style: const TextStyle(color: errorAccent)),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> deletePack(StudyPack value) async {
+    final confirmed = await _confirm(
+      tr('Delete this pack?', 'Burahin ang pack na ito?'),
+      tr(
+        '"${value.title}" and its progress will be removed from this phone. '
+            'This cannot be undone.',
+        'Mabubura sa phone na ito ang "${value.title}" at ang progreso nito. '
+            'Hindi na ito maibabalik.',
+      ),
+      tr('Delete', 'Burahin'),
+    );
+    if (!confirmed || !mounted) return;
+    update(() {
+      packs.remove(value.id);
+      mastery.remove(value.id);
+      history.remove(value.id);
+      unsavedPacks.remove(value);
+      removedPacks.add(value.id);
+      if (pack.id == value.id) {
+        pack = widget.sample;
+        run = null;
+      }
+    });
+    message(tr('Pack deleted.', 'Nabura ang pack.'));
+  }
+
+  Future<void> resetProgress() async {
+    final confirmed = await _confirm(
+      tr('Reset progress?', 'I-reset ang progreso?'),
+      tr(
+        'Mastery and session history for "${pack.title}" will be cleared. '
+            'The pack stays saved.',
+        'Mabubura ang mastery at kasaysayan ng session para sa "${pack.title}". '
+            'Mananatiling naka-save ang pack.',
+      ),
+      tr('Reset', 'I-reset'),
+    );
+    if (!confirmed || !mounted) return;
+    update(() {
+      mastery.remove(pack.id);
+      history.remove(pack.id);
+    });
   }
 
   Future<void> chooseFile({required bool pdf}) async {
@@ -343,7 +482,7 @@ class _StudyHomeState extends State<StudyHome> {
           throw const FormatException('file_size');
         }
         final value = StudyPack.decode(utf8.decode(picked.bytes));
-        _storeAndOpenPack(value, isPdf: false);
+        await _storeAndOpenPack(value, isPdf: false);
         return;
       }
 
@@ -397,7 +536,7 @@ class _StudyHomeState extends State<StudyHome> {
             genClient.close();
           }
           if (!mounted || session != importSession) return;
-          _storeAndOpenPack(value, isPdf: true);
+          await _storeAndOpenPack(value, isPdf: true);
           return;
         }
 
@@ -432,7 +571,7 @@ class _StudyHomeState extends State<StudyHome> {
           genClient.close();
         }
         if (!mounted || session != importSession) return;
-        _storeAndOpenPack(value, isPdf: true);
+        await _storeAndOpenPack(value, isPdf: true);
         return;
       }
     } catch (cause) {
@@ -848,12 +987,25 @@ class _StudyHomeState extends State<StudyHome> {
                 ),
               ),
               const Divider(height: 1, color: stroke),
-              Builder(
-                builder: (context) => TextButton.icon(
-                  onPressed: () => share(value, context),
-                  icon: const Icon(Icons.ios_share, size: 18),
-                  label: Text(tr('Share', 'I-share')),
-                ),
+              Row(
+                children: [
+                  Builder(
+                    builder: (context) => TextButton.icon(
+                      onPressed: () => share(value, context),
+                      icon: const Icon(Icons.ios_share, size: 18),
+                      label: Text(tr('Share', 'I-share')),
+                    ),
+                  ),
+                  if (!value.sample) ...[
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: busy ? null : () => deletePack(value),
+                      style: TextButton.styleFrom(foregroundColor: errorAccent),
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: Text(tr('Delete', 'Burahin')),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -944,10 +1096,7 @@ class _StudyHomeState extends State<StudyHome> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              copy.detail,
-              style: const TextStyle(fontSize: 14, color: ink),
-            ),
+            Text(copy.detail, style: const TextStyle(fontSize: 14, color: ink)),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
@@ -1499,6 +1648,8 @@ class _StudyHomeState extends State<StudyHome> {
 
   List<Widget> progress() {
     final values = mastery[pack.id] ?? {};
+    final sessions = history[pack.id] ?? const <SessionRecord>[];
+    final weakest = weakestSkill(values);
     final labels = [
       tr('Main idea', 'Pangunahing ideya'),
       tr('Detail', 'Detalye'),
@@ -1528,6 +1679,23 @@ class _StudyHomeState extends State<StudyHome> {
           '${values.values.fold<int>(0, (count, value) => count + value[1])} '
           '${tr('questions answered across all sessions.', 'tanong ang nasagot sa lahat ng session.')}',
         ),
+      if (weakest != null) ...[
+        const SizedBox(height: 12),
+        panel(
+          Text(
+            '${tr('Focus next on', 'Pagtuunan susunod ang')} '
+            '${labels[skills.indexOf(weakest)]}. '
+            '${tr('It has your lowest score so far.', 'Dito pinakamababa ang iskor mo sa ngayon.')}',
+          ),
+          color: mint,
+        ),
+      ],
+      if (sessions.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        heading(tr('Recent sessions', 'Mga huling session'), size: 15),
+        const SizedBox(height: 8),
+        for (final record in sessions.reversed.take(5)) sessionRow(record),
+      ],
       const SizedBox(height: 16),
       button(
         tr('Study again', 'Mag-aral ulit'),
@@ -1538,7 +1706,44 @@ class _StudyHomeState extends State<StudyHome> {
       ),
       const SizedBox(height: 10),
       button(tr('Flashcards', 'Mga flashcard'), startCards, outline: true),
+      if (values.isNotEmpty || sessions.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        Center(
+          child: TextButton(
+            onPressed: resetProgress,
+            style: TextButton.styleFrom(foregroundColor: errorAccent),
+            child: Text(tr('Reset progress', 'I-reset ang progreso')),
+          ),
+        ),
+      ],
     ];
+  }
+
+  Widget sessionRow(SessionRecord record) {
+    const months = {
+      'en': [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ],
+      'tl': [
+        'Ene', 'Peb', 'Mar', 'Abr', 'May', 'Hun', //
+        'Hul', 'Ago', 'Set', 'Okt', 'Nob', 'Dis',
+      ],
+    };
+    final date = record.date.toLocal();
+    final path = record.mode == 0
+        ? tr('Catch-up', 'Paghabol')
+        : tr('Practice', 'Pagsasanay');
+    final hints = record.hints == 1
+        ? tr('1 hint', '1 hint')
+        : '${record.hints} ${tr('hints', 'hint')}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(
+        '${months[locale]![date.month - 1]} ${date.day} · $path · '
+        '${record.correct}/${record.answered} ${tr('correct', 'tama')} · $hints',
+      ),
+    );
   }
 
   Widget masteryRow(String title, List<int> counts) {

@@ -202,6 +202,21 @@ class StudyRun {
     if (!correct) data['wrong'] = wrong + 1;
   }
 
+  /// Questions finished, eventually-correct answers and hints shown in this
+  /// session. Runs saved before these fields existed start at zero.
+  int get answered => data['answered'] as int? ?? 0;
+  int get score => data['score'] as int? ?? 0;
+  int get hintsUsed => data['hintsUsed'] as int? ?? 0;
+
+  /// Counts the settled question towards this session's totals. A hint is
+  /// shown after each of the first two wrong attempts.
+  void record() {
+    if (stage != 'question' || !settled) return;
+    data['answered'] = answered + 1;
+    if (correct) data['score'] = score + 1;
+    data['hintsUsed'] = hintsUsed + (wrong > 2 ? 2 : wrong);
+  }
+
   void retry() => data['selected'] = null;
   void flip() => data['flipped'] = !flipped;
   void setCardDirection(bool reverse) {
