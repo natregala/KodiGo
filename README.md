@@ -12,7 +12,7 @@ Android debug APK — `flutter build apk --debug`. The iOS app targets iOS 14 an
 
 ## Prepare new PDFs
 
-Install the backend dependency with `python -m pip install -r backend/requirements.txt`. Configure `OPENAI_API_KEY` and `KODIGO_MODEL` in the backend process environment. Choose an available Responses API model with JSON output support, for example `gpt-4.1-mini`. Run `python backend/server.py` to listen on port 8080 on the local development machine.
+Install the backend dependency with `python -m pip install -r backend/requirements.txt` (or inside a `.venv` virtual environment). Configure `GEMINI_API_KEY` and `KODIGO_MODEL` in the backend process environment. Choose one or more Gemini models with JSON output support (comma-separated for fallback), for example `gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.5-flash-lite`. Run `python backend/server.py` to listen on port 8080 on the local development machine.
 
 For the Android emulator, run:
 
