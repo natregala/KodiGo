@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.error import HTTPError
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 try:
@@ -54,29 +56,82 @@ __all__ = ["Handler", "generate_pack", "extract_paragraphs"]
 
 def generate_pack(title, paragraphs, key, model):
     payload = {
-        "model": model,
-        "instructions": INSTRUCTIONS,
-        "input": json.dumps(list(enumerate(paragraphs, 1)), ensure_ascii=False),
-        "text": {"format": {"type": "json_object"}},
-        "store": False,
-        "max_output_tokens": 12000,
+        "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": json.dumps(
+                            list(enumerate(paragraphs, 1)), ensure_ascii=False
+                        )
+                    }
+                ],
+            }
+        ],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 12000,
+        },
     }
-    request = Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(payload).encode(),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    with urlopen(request, timeout=125) as response:
-        result = json.load(response)
-    if result.get("status") != "completed":
+    models = [name.strip() for name in model.split(",") if name.strip()]
+    if not models:
+        raise ValueError("Missing model")
+    result = None
+    last_error = None
+    for candidate_model in models:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{quote(candidate_model, safe='')}:generateContent"
+        )
+        for attempt in range(2):
+            request = Request(
+                url,
+                data=json.dumps(payload).encode(),
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+            )
+            try:
+                with urlopen(request, timeout=60) as response:
+                    result = json.load(response)
+                break
+            except HTTPError as error:
+                last_error = error
+                if error.code in (429, 503) and attempt == 0:
+                    time.sleep(2)
+                    continue
+                if error.code in (404, 429, 503):
+                    break
+                raise
+        if result is not None:
+            break
+    if result is None:
+        raise last_error
+    candidates = result.get("candidates") or []
+    if not candidates or candidates[0].get("finishReason") != "STOP":
         raise ValueError("Incomplete model output")
     raw = "".join(
         part["text"]
-        for item in result.get("output", [])
-        for part in item.get("content", [])
-        if part.get("type") == "output_text"
+        for part in candidates[0].get("content", {}).get("parts", [])
+        if "text" in part
     )
     generated = json.loads(raw)
+    count = len(paragraphs)
+    summaries = generated.get("summaries", [])
+    questions = generated.get("questions", [])
+    cards = generated.get("cards", [])
+    if len(summaries) != 2 or len(questions) < 4 or not cards:
+        raise ValueError("Incomplete generation output")
+    for summary in summaries:
+        sources = summary.get("sources", [])
+        if not sources or not all(
+            isinstance(s, int) and not isinstance(s, bool) and 1 <= s <= count
+            for s in sources
+        ):
+            raise ValueError("Summary citation out of range")
+    for question in questions:
+        source = question.get("source", 0)
+        if not isinstance(source, int) or isinstance(source, bool) or not 1 <= source <= count:
+            raise ValueError("Question citation out of range")
     return {
         "version": 1,
         "id": str(uuid.uuid4()),
@@ -160,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, extracted.to_dict(fallback_title=title_hint))
 
     def _handle_generate(self):
-        key = os.environ.get("OPENAI_API_KEY")
+        key = os.environ.get("GEMINI_API_KEY")
         model = os.environ.get("KODIGO_MODEL")
         if not key or not model:
             self.send_json(503, {"error": "generator_unconfigured"})
@@ -216,6 +271,11 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             pack = generate_pack(title, paragraphs, key, model)
+        except HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            self.log_error("Generation failed (HTTP %s): %s", error.code, detail)
+            self.send_json(502, {"error": "generation_failed"})
+            return
         except Exception as error:
             self.log_error("Generation failed (%s)", type(error).__name__)
             self.send_json(502, {"error": "generation_failed"})
