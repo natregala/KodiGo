@@ -32,6 +32,7 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/.firebase/
 __pycache__/
 .venv/
 .env

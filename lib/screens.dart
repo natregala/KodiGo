@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
@@ -72,7 +73,14 @@ class _StudyHomeState extends State<StudyHome> {
 
   PdfImportService get _pdfService =>
       widget.pdfService ?? const PdfImportService();
-  String get _generatorUrl => widget.generatorUrl ?? generator;
+  String get _generatorUrl {
+    if (widget.generatorUrl != null) return widget.generatorUrl!;
+    if (kIsWeb && generator.isEmpty) {
+      return Uri.base.resolve('/generate').toString();
+    }
+    return generator;
+  }
+
   http.Client _createClient() =>
       widget.httpClientFactory?.call() ?? http.Client();
 
@@ -336,13 +344,14 @@ class _StudyHomeState extends State<StudyHome> {
     );
     if (picked.isEmpty) return null;
     final file = picked.single;
-    if ((file.lengthSync() ?? 0) > maxPdfBytes) {
+    final maxBytes = pdf ? maxPdfBytes : maxPackBytes;
+    if ((file.lengthSync() ?? 0) > maxBytes) {
       throw pdf
           ? const PdfImportException(PdfImportErrorCode.fileTooLarge)
           : const FormatException('file_size');
     }
     final bytes = await file.readAsBytes();
-    if (bytes.length > maxPdfBytes) {
+    if (bytes.length > maxBytes) {
       throw pdf
           ? const PdfImportException(PdfImportErrorCode.fileTooLarge)
           : const FormatException('file_size');
@@ -375,9 +384,9 @@ class _StudyHomeState extends State<StudyHome> {
       title: Text(tr('Pack already saved', 'May naka-save nang pack')),
       content: Text(
         tr(
-          '"${existing.title}" is already on this phone with different content. '
+          '"${existing.title}" is already saved here with different content. '
               'Replace it, or keep both? Progress for the saved pack stays.',
-          'Nasa phone na ang "${existing.title}" pero iba ang laman. '
+          'Naka-save na rito ang "${existing.title}" pero iba ang laman. '
               'Palitan ito, o itago pareho? Mananatili ang progreso ng naka-save na pack.',
         ),
       ),
@@ -422,9 +431,9 @@ class _StudyHomeState extends State<StudyHome> {
     final confirmed = await _confirm(
       tr('Delete this pack?', 'Burahin ang pack na ito?'),
       tr(
-        '"${value.title}" and its progress will be removed from this phone. '
+        '"${value.title}" and its progress will be deleted. '
             'This cannot be undone.',
-        'Mabubura sa phone na ito ang "${value.title}" at ang progreso nito. '
+        'Mabubura ang "${value.title}" at ang progreso nito. '
             'Hindi na ito maibabalik.',
       ),
       tr('Delete', 'Burahin'),
@@ -478,7 +487,7 @@ class _StudyHomeState extends State<StudyHome> {
             ? await widget.pickFile!(pdf: false)
             : await _defaultPickFile(pdf: false);
         if (picked == null || !mounted || session != importSession) return;
-        if (picked.bytes.length > maxPdfBytes) {
+        if (picked.bytes.length > maxPackBytes) {
           throw const FormatException('file_size');
         }
         final value = StudyPack.decode(utf8.decode(picked.bytes));
@@ -670,7 +679,7 @@ class _StudyHomeState extends State<StudyHome> {
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
+            constraints: const BoxConstraints(maxWidth: kIsWeb ? 680 : 480),
             child: loading
                 ? const CircularProgressIndicator()
                 : Column(
@@ -936,8 +945,10 @@ class _StudyHomeState extends State<StudyHome> {
                   const SizedBox(height: 8),
                   heading(
                     tr(
-                      'Choose a file from your phone',
-                      'Pumili ng file mula sa phone mo',
+                      kIsWeb ? 'Choose a PDF' : 'Choose a file from your phone',
+                      kIsWeb
+                          ? 'Pumili ng PDF'
+                          : 'Pumili ng file mula sa phone mo',
                     ),
                     size: 18,
                   ),
@@ -975,7 +986,7 @@ class _StudyHomeState extends State<StudyHome> {
                   title: heading(value.title, size: 16),
                   subtitle: Text(
                     '${value.sample ? tr('Sample · ', 'Halimbawa · ') : ''}'
-                    '${value.advertisedCount} ${tr('questions · saved on phone', 'tanong · naka-save sa phone')}',
+                    '${value.advertisedCount} ${tr('questions · saved', 'tanong · naka-save')}',
                   ),
                   trailing: Text(
                     tr('Study', 'Mag-aral'),

@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 
 import 'study.dart';
 
-const maxPdfBytes = 12 * 1024 * 1024;
+const maxPackBytes = 12 * 1024 * 1024;
+const maxPdfMiB = int.fromEnvironment('KODIGO_PDF_MAX_MIB', defaultValue: 12);
+const maxPdfBytes = maxPdfMiB * 1024 * 1024;
 const maxPdfChars = 35000;
 const maxLessonTitleLength = 80;
 
@@ -188,8 +190,8 @@ String pdfImportStageLabel(PdfImportStage stage, String locale) {
     PdfImportErrorCode.fileTooLarge => (
       title: tl ? 'Masyadong malaki ang file' : 'PDF is too large',
       detail: tl
-          ? 'Limitado sa 12 MB ang bawat PDF.'
-          : 'Choose a PDF under 12 MB.',
+          ? 'Limitado sa $maxPdfMiB MB ang bawat PDF.'
+          : 'Choose a PDF under $maxPdfMiB MB.',
     ),
     PdfImportErrorCode.invalidPdf => (
       title: tl ? 'Hindi valid na PDF' : 'Invalid PDF file',

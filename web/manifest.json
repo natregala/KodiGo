@@ -1,12 +1,11 @@
 {
-    "name": "kodigo",
-    "short_name": "kodigo",
-    "start_url": ".",
+    "name": "KodiGo",
+    "short_name": "KodiGo",
+    "start_url": "./",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#f7f6f2",
+    "theme_color": "#1e6b57",
+    "description": "Study lesson PDFs in English and Tagalog with summaries, practice questions, and flashcards.",
     "prefer_related_applications": false,
     "icons": [
         {

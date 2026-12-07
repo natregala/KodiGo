@@ -329,8 +329,36 @@ def _http_call(
         return err.code, dict(err.headers), err.read()
 
 
-def test_http_health_cors_and_extract_without_openai_key(live_server, monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+def test_http_web_assets_and_missing_build(live_server, monkeypatch, tmp_path):
+    web_root = tmp_path / "web"
+    monkeypatch.setattr(server, "WEB_ROOT", web_root)
+    assert _http_call(f"{live_server}/")[0] == 503
+
+    web_root.mkdir()
+    (web_root / "index.html").write_bytes(b"<title>KodiGo</title>")
+    (web_root / "canvaskit").mkdir()
+    (web_root / "canvaskit" / "canvaskit.wasm").write_bytes(b"wasm")
+    (tmp_path / "private.txt").write_bytes(b"outside the web root")
+
+    status, headers, body = _http_call(f"{live_server}/?source=test")
+    assert status == 200
+    assert headers["Content-Type"] == "text/html"
+    assert body == b"<title>KodiGo</title>"
+
+    status, headers, body = _http_call(
+        f"{live_server}/canvaskit/canvaskit.wasm", method="HEAD"
+    )
+    assert status == 200
+    assert headers["Content-Type"] == "application/wasm"
+    assert headers["Content-Length"] == "4"
+    assert body == b""
+
+    for path in ("canvaskit/", "missing.js", "%2e%2e/private.txt", "%2e%2e%5cprivate.txt"):
+        assert _http_call(f"{live_server}/{path}")[0] == 404
+
+
+def test_http_health_cors_and_extract_without_gemini_key(live_server, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("KODIGO_MODEL", raising=False)
 
     status, headers, body = _http_call(f"{live_server}/health")
@@ -379,7 +407,7 @@ def test_http_health_cors_and_extract_without_openai_key(live_server, monkeypatc
 def test_http_generate_backwards_compat_and_json_mode(live_server, monkeypatch):
     pdf_bytes = build_pdf([[(72, 720, "Force equals mass times acceleration.")]])
 
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("KODIGO_MODEL", raising=False)
     unconf_status, _, unconf_body = _http_call(
         f"{live_server}/generate",
@@ -390,8 +418,8 @@ def test_http_generate_backwards_compat_and_json_mode(live_server, monkeypatch):
     assert unconf_status == 503
     assert json.loads(unconf_body)["error"] == "generator_unconfigured"
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("KODIGO_MODEL", "gpt-4.1-mini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("KODIGO_MODEL", "test-model")
     calls: list[tuple[str, list[str]]] = []
 
     def fake_generate_pack(title, paragraphs, key, model):

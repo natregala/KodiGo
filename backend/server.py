@@ -1,16 +1,18 @@
-"""KodiGo development pack generator. Run behind HTTPS for remote devices."""
+"""Serve KodiGo's Flutter web build and pack API for local development."""
 
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
+import shutil
 import sys
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 try:
@@ -52,6 +54,13 @@ cards: three objects {en: English term, tl: Filipino term, definition:
 bilingual text}, using vocabulary drawn from the lesson."""
 
 __all__ = ["Handler", "generate_pack", "extract_paragraphs"]
+
+WEB_ROOT = Path(__file__).resolve().parents[1] / "build" / "web"
+WEB_CONTENT_TYPES = {
+    ".js": "text/javascript",
+    ".mjs": "text/javascript",
+    ".wasm": "application/wasm",
+}
 
 
 def generate_pack(title, paragraphs, key, model):
@@ -184,10 +193,46 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        if self.path == "/health":
+        route = urlsplit(self.path).path
+        if route == "/health":
             self.send_json(200, {"status": "ok"})
             return
-        self.send_json(404, {"error": "unknown_route"})
+        self._serve_web(route)
+
+    def do_HEAD(self):
+        self._serve_web(urlsplit(self.path).path)
+
+    def _serve_web(self, route):
+        parts = unquote(route).removeprefix("/").split("/") if route != "/" else ["index.html"]
+        if any(
+            not part or part.startswith(".") or any(char in part for char in ("\\", ":", "\0"))
+            for part in parts
+        ):
+            self.send_error(404)
+            return
+
+        root = WEB_ROOT.resolve()
+        try:
+            asset = root.joinpath(*parts).resolve()
+            if not asset.is_relative_to(root) or not asset.is_file():
+                if route == "/":
+                    self.send_error(503, "Build KodiGo first with flutter build web")
+                else:
+                    self.send_error(404)
+                return
+            with asset.open("rb") as file:
+                content_type = WEB_CONTENT_TYPES.get(asset.suffix)
+                if content_type is None:
+                    content_type = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(os.fstat(file.fileno()).st_size))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                if self.command != "HEAD":
+                    shutil.copyfileobj(file, self.wfile)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_POST(self):
         if self.path == "/extract":
@@ -286,5 +331,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     host = os.environ.get("KODIGO_HOST", "127.0.0.1")
     port = int(os.environ.get("KODIGO_PORT", "8080"))
-    print(f"KodiGo generator listening on http://{host}:{port}/generate", flush=True)
+    print(f"KodiGo web app and API listening on http://{host}:{port}/", flush=True)
     ThreadingHTTPServer((host, port), Handler).serve_forever()
