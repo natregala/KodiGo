@@ -357,9 +357,8 @@ def test_http_web_assets_and_missing_build(live_server, monkeypatch, tmp_path):
         assert _http_call(f"{live_server}/{path}")[0] == 404
 
 
-def test_http_health_cors_and_extract_without_gemini_key(live_server, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("KODIGO_MODEL", raising=False)
+def test_http_health_cors_and_extract_without_openrouter_key(live_server, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
     status, headers, body = _http_call(f"{live_server}/health")
     assert status == 200
@@ -407,8 +406,7 @@ def test_http_health_cors_and_extract_without_gemini_key(live_server, monkeypatc
 def test_http_generate_backwards_compat_and_json_mode(live_server, monkeypatch):
     pdf_bytes = build_pdf([[(72, 720, "Force equals mass times acceleration.")]])
 
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("KODIGO_MODEL", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     unconf_status, _, unconf_body = _http_call(
         f"{live_server}/generate",
         method="POST",
@@ -418,11 +416,11 @@ def test_http_generate_backwards_compat_and_json_mode(live_server, monkeypatch):
     assert unconf_status == 503
     assert json.loads(unconf_body)["error"] == "generator_unconfigured"
 
-    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setenv("KODIGO_MODEL", "test-model")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     calls: list[tuple[str, list[str]]] = []
 
-    def fake_generate_pack(title, paragraphs, key, model):
+    def fake_generate_pack(title, paragraphs, key):
+        assert key == "test-key"
         calls.append((title, paragraphs))
         return {
             "version": 1,
