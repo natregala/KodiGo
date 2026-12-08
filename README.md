@@ -18,7 +18,7 @@ python -m pip install -r backend/requirements.txt
 python backend/server.py
 ```
 
-Open [KodiGo](http://127.0.0.1:8080/) in your browser. The server hosts `build/web` and handles `/extract` and `/generate` on the same origin. Set `GEMINI_API_KEY` and `KODIGO_MODEL` in the server environment to generate new packs. The Water Cycle example and pack import work without those settings.
+Open [KodiGo](http://127.0.0.1:8080/) in your browser. The server hosts `build/web` and handles `/extract` and `/generate` on the same origin. Set `OPENROUTER_API_KEY` in the server environment to generate new packs. The Water Cycle example and pack import work without an API key.
 
 For Chrome development with hot reload, run the backend separately and use `flutter run -d chrome --dart-define=KODIGO_GENERATOR_URL=http://127.0.0.1:8080/generate`. That same build option lets a separately hosted web app use an existing HTTPS generator URL.
 
@@ -26,13 +26,15 @@ For Chrome development with hot reload, run the backend separately and use `flut
 
 Run `python deploy/prepare_vercel.py` from the project directory with Flutter on PATH. It builds KodiGo and prints a deployment directory under `build` containing the web assets, Vercel configuration and the existing Python API.
 
-From the printed directory, run `vercel link` to select the KodiGo project, then run `vercel deploy --prod`. Add `GEMINI_API_KEY` and `KODIGO_MODEL` to the project's Production environment variables before deploying to enable live generation.
+From the printed directory, run `vercel link` to select the KodiGo project, then run `vercel deploy --prod`. Add `OPENROUTER_API_KEY` to the project's Production environment variables before deploying to enable live generation.
 
 The Vercel site uses same-origin `/extract` and `/generate` endpoints and accepts PDFs up to 4 MiB to fit Vercel's function payload limit. The local server continues to accept PDFs up to 12 MiB.
 
 ## Prepare new PDFs
 
-Install the backend dependency with `python -m pip install -r backend/requirements.txt` (or inside a `.venv` virtual environment). Configure `GEMINI_API_KEY` and `KODIGO_MODEL` in the backend process environment. Choose one or more Gemini models with JSON output support (comma-separated for fallback), for example `gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.5-flash-lite`. Run `python backend/server.py` to listen on port 8080 on the local development machine.
+Install the backend dependencies with `python -m pip install -r backend/requirements.txt`. Create an [OpenRouter API key](https://openrouter.ai/settings/keys), then set `OPENROUTER_API_KEY` in the backend environment and run `python backend/server.py`. The backend uses [Nemotron 3 Ultra (free)](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free) and validates each generated pack before returning it. Use public or synthetic lesson material when testing because NVIDIA asks users to keep personal and confidential data out of the free endpoint.
+
+Firebase Hosting serves the web app. For PDF generation on Firebase, deploy the Python backend to an HTTPS service and pass `--dart-define=KODIGO_GENERATOR_URL=https://your-backend.example/generate` when building the web app. Keep the OpenRouter key in the backend environment.
 
 For the Android emulator, run:
 
